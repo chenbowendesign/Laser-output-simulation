@@ -1,0 +1,446 @@
+clear; clc; close all;
+fprintf('===================================================\n');
+fprintf('调Q激光器模型v1.7 - 修复倍频转换\n');
+fprintf('===================================================\n\n');
+
+%% 1. 初始化仿真参数
+fprintf('1. 初始化仿真参数...\n');
+sim_params = initialize_cltcg_model_v1_7();
+
+%% 2. 运行调Q脉冲仿真
+fprintf('2. 运行调Q脉冲动力学仿真...\n');
+qswitch_results = run_cltcg_simulation_v1_7(sim_params);
+
+%% 3. 输出关键参数
+fprintf('3. 计算并显示关键参数...\n');
+display_cltcg_results_v1_7(qswitch_results, sim_params);
+
+%% 4. 生成综合图窗
+fprintf('4. 生成综合输出窗口...\n');
+create_cltcg_dashboard_v1_7(qswitch_results, sim_params);
+
+fprintf('\n=================================================\n');
+fprintf('模型运行完成!\n');
+fprintf('======================================================\n');
+
+%% ====================== 辅助函数定义 =================================
+function params = initialize_cltcg_model_v1_7()
+% 基本常数
+params.c = 299792458; % [m/s]
+params.h = 6.62607015e-34; % [J*s]
+% 波长与光子能量
+params.lambda_p = 808e-9; % 泵浦波长[m]
+params.lambda_1 = 1064e-9; % 基频波长[m]
+params.lambda_2 = 532e-9; % 倍频波长[m]
+params.hnu_808 = params.h * params.c / params.lambda_p;
+params.hnu_1064 = params.h * params.c / params.lambda_1;
+params.hnu_532 = params.h * params.c / params.lambda_2;
+%===== 系统参数 =====
+params.Pp_fixed = 150.0; % 泵浦功率150W
+params.diameter = 3.0e-3; % Nd:YAG直径[m]
+params.L_YAG = 23e-3; % Nd:YAG长度[m]
+params.doping_concentration = 0.010; % 1.00 at.%
+params.L_cav = 250e-3; % 腔长250mm
+params.T_OC = 0.20; % 输出耦合率20%
+% 光束参数
+params.w0_design = 100e-6; % 目标模场半径[m]
+params.w0_pump = 120e-6; % 泵浦半径[m]
+% Q开关时序参数
+params.q_open_width = 10.0e-9; % Q开门宽度10ns
+params.q_pulse_offset = 7.0e-9; % Q开门偏移7ns
+% 晶体与增益介质参数
+params.n_YAG = 1.82;
+params.sigma_e0 = 3.0e-23; % 受激发射截面
+params.sigma_abs_808 = 8.0e-24; % 808nm吸收截面
+params.tau = 230e-6; % 荧光寿命[s]
+% 晶体几何
+params.radius = params.diameter / 2;
+params.A_crystal = pi * params.radius^2;
+params.V_gain = params.A_crystal * params.L_YAG;
+% 掺杂浓度转换
+params.rho_YAG = 4.56e3; % [kg/m^3]
+params.M_YAG = 0.594; % [kg/mol]
+params.N_A = 6.02214076e23; % [1/mol]
+params.Nt = params.doping_concentration * (params.rho_YAG / params.M_YAG) * params.N_A;
+% 泵浦相关参数
+params.eta_quantum0 = 0.98; % 量子效率
+params.eta_transfer0 = 0.95; % 能量转移效率
+params.alpha_abs = params.sigma_abs_808 * params.Nt;
+params.eta_abs = 1 - exp(-params.alpha_abs * params.L_YAG);
+% 谐振腔参数
+[params.R1, params.R2, params.w0_base, params.z_R] = derive_symmetric_cavity_from_waist(...
+params.L_cav, params.lambda_1, params.w0_design);
+params.R_OC = 1 - params.T_OC;
+params.R_HR = 0.999;
+% 损耗模型
+params.delta_internal = 0.005; % 内部损耗0.5%
+% Q开关参数
+params.q_switch_type = 'AO';
+params.q_rep_rate = 5e3; % 5kHz
+params.q_rise_time = 2.0e-9;
+params.q_fall_time = 2.0e-9;
+params.q_open_loss = 0.01; % 开门损耗1%
+params.q_closed_loss = 0.20; % 关态损耗20%
+% 热参数
+params.T_ambient = 25 + 273.15;
+params.T_ref = 293.15;
+% ============ 关键修改：修复倍频参数 ============
+% 之前版本中，倍频参数设置可能有问题
+params.L_KTP = 8e-3; % KTP晶体长度
+params.n_KTP = 1.78; % KTP折射率
+params.deff = 4.0e-12; % 有效非线性系数
+params.T_pm = 303.15; % 相位匹配温度设置为30°C
+params.dT_pm = 2.0; % 相位匹配温度带宽
+params.w0_KTP = 100e-6; % KTP处光斑半径
+params.eta_shg_max = 0.40; % 最大倍频效率
+% 添加倍频饱和功率参数
+params.P_sat_shg = 1000; % 倍频饱和功率1000W
+% 仿真控制参数
+params.target_pulse_count = 20;
+params.t_total = 4.05e-3; % 20个周期@5kHz
+params.dt = 0.5e-9; % 时间步长
+params.S0 = 1e-12; % 初始光子数
+params.N_inv0 = 5e20; % 初始反转粒子数
+% 有效光学长度与往返时间
+params.L_optical = params.L_cav + (params.n_YAG - 1) * params.L_YAG + (params.n_KTP - 1) * params.L_KTP;
+params.t_rt = 2 * params.L_optical / params.c;
+fprintf('模型v1.7初始化完成，已修复倍频参数。\n');
+fprintf('泵浦功率: %.0f W, 重频: %.1f kHz\n', params.Pp_fixed, params.q_rep_rate/1000);
+end
+
+function results = run_cltcg_simulation_v1_7(params)
+t_range = 0:params.dt:params.t_total;
+n_points = length(t_range);
+% 预分配结果数组
+results.t_range = t_range;
+results.P_out_1064 = zeros(1, n_points);
+results.P_out_532 = zeros(1, n_points);
+results.S_cav = zeros(1, n_points);
+results.N_inv = zeros(1, n_points);
+results.q_state = zeros(1, n_points);
+results.loss_q = zeros(1, n_points);
+results.T_center = zeros(1, n_points);
+results.mode_radius = zeros(1, n_points);
+results.eta_shg = zeros(1, n_points); % 添加倍频效率记录
+% 初始化
+results.S_cav(1) = params.S0;
+results.N_inv(1) = params.N_inv0;
+results.T_center(1) = params.T_ambient;
+results.mode_radius(1) = params.w0_base;
+fprintf('仿真运行中...\n');
+for i = 2:n_points
+t = t_range(i);
+% 1. Q开关状态
+[q_gate, q_loss] = q_switch_profile_v1_7(t, params);
+results.q_state(i) = q_gate;
+results.loss_q(i) = q_loss;
+% 2. 温度演化
+T_prev = results.T_center(i-1);
+P_heat = params.Pp_fixed * params.eta_abs * 0.30;
+T_new = params.T_ambient + 5.0; % 固定温升5K
+results.T_center(i) = T_new;
+% 3. 模场半径
+w_mode = params.w0_base;
+results.mode_radius(i) = w_mode;
+% 4. 模式重叠因子
+eta_overlap = calculate_overlap(w_mode, params.w0_pump);
+V_mode = pi * w_mode^2 * params.L_YAG;
+% 5. 泵浦速率计算
+W_p = (params.eta_abs * params.eta_quantum0 * params.Pp_fixed) / ...
+(params.hnu_808 * params.V_gain);
+% 6. 腔损耗计算
+roundtrip_loss = params.T_OC + params.delta_internal + q_loss;
+tau_p = params.t_rt / max(roundtrip_loss, 1e-12);
+% 7. 速率方程求解
+N_prev = results.N_inv(i-1);
+S_prev = results.S_cav(i-1);
+% 受激发射截面
+sigma_e = params.sigma_e0;
+% 增益系数
+G_stim = sigma_e * params.c * N_prev;
+% 受激辐射速率
+stim_emission_rate = G_stim * S_prev / V_mode;
+% 反转粒子数方程
+dN_dt = W_p - N_prev/params.tau - stim_emission_rate;
+N_new = max(N_prev + dN_dt * params.dt, 0);
+results.N_inv(i) = N_new;
+% 光子数方程
+dS_dt = (G_stim - 1/tau_p) * S_prev + W_p * params.V_gain;
+S_new = max(S_prev + dS_dt * params.dt, 1e-12);
+results.S_cav(i) = S_new;
+% 8. 输出功率计算
+P_cav = S_new * params.hnu_1064 / params.t_rt;
+P_out_1064 = params.T_OC * P_cav;
+results.P_out_1064(i) = max(P_out_1064, 0);
+% 9. 关键修改：修复倍频计算
+[P_532, eta_shg] = calculate_shg_power_fixed(P_out_1064, w_mode, T_new, params);
+results.P_out_532(i) = P_532;
+results.eta_shg(i) = eta_shg;
+% 进度显示
+if mod(i, max(1, floor(n_points / 10))) == 0 && i < n_points-1000
+fprintf('进度: %.0f%%\n', i/n_points*100);
+end
+end
+% 简化的脉冲检测
+[pulse_params_array, pulse_times, pulse_widths, pulse_energies, peak_powers] = ...
+detect_pulses_simple(results, params);
+% 存储结果
+if ~isempty(pulse_times)
+if length(pulse_times) > params.target_pulse_count
+idx_keep = 1:params.target_pulse_count;
+pulse_params_array = pulse_params_array(idx_keep);
+pulse_times = pulse_times(idx_keep);
+pulse_widths = pulse_widths(idx_keep);
+pulse_energies = pulse_energies(idx_keep);
+peak_powers = peak_powers(idx_keep);
+end
+results.pulse_params_array = pulse_params_array;
+results.pulse_times = pulse_times;
+results.pulse_widths = pulse_widths;
+results.pulse_energies = pulse_energies;
+results.peak_powers = peak_powers;
+if length(pulse_times) > 1
+pulse_intervals = diff(pulse_times);
+results.actual_rep_rate = 1 / mean(pulse_intervals);
+else
+results.actual_rep_rate = NaN;
+end
+end
+end
+
+function [gate, q_loss] = q_switch_profile_v1_7(t, params)
+q_period = 1 / params.q_rep_rate;
+t_mod = mod(t, q_period);
+t_off = q_period - params.q_pulse_offset;
+t_on = t_off - params.q_open_width;
+gate = 0.5 * (tanh((t_mod - t_on)/params.q_rise_time) - ...
+tanh((t_mod - t_off)/params.q_fall_time));
+gate = min(max(gate, 0), 1);
+q_loss = params.q_closed_loss - (params.q_closed_loss - params.q_open_loss) * gate;
+q_loss = min(max(q_loss, params.q_open_loss), params.q_closed_loss);
+end
+
+function [P_532, eta_shg] = calculate_shg_power_fixed(P_omega, w_mode, T_crystal, params)
+% 关键修复：正确的倍频功率计算
+if P_omega <= 0.1
+P_532 = 0;
+eta_shg = 0;
+return;
+end
+% 1. 相位匹配因子
+% 温度与相位匹配温度相差越小，相位匹配越好
+temp_diff = abs(T_crystal - params.T_pm);
+phase_match = exp(-(temp_diff / params.dT_pm)^2);
+% 2. 光束质量因子
+% 光斑越小，功率密度越高，倍频效率越高
+beam_quality = (params.w0_design / max(w_mode, 1e-6))^2;
+beam_quality = min(max(beam_quality, 0.7), 1.3);
+% 3. 功率饱和效应
+% 功率越高，倍频效率越高，但会趋于饱和
+power_saturation = P_omega / (P_omega + params.P_sat_shg);
+% 4. 计算倍频效率
+% 最大效率 * 相位匹配 * 光束质量 * 功率饱和
+eta_shg = params.eta_shg_max * phase_match * beam_quality * power_saturation;
+% 确保效率在合理范围内
+eta_shg = min(max(eta_shg, 0), 0.6);
+% 5. 计算倍频功率
+P_532 = eta_shg * P_omega;
+% 调试输出
+if P_532 > 10 && eta_shg > 0.1
+fprintf('倍频计算: P_omega=%.1fW, eta_shg=%.3f, P_532=%.1fW\n', ...
+P_omega, eta_shg, P_532);
+end
+end
+
+function [pulse_params_array, pulse_times, pulse_widths, pulse_energies, peak_powers] = ...
+detect_pulses_simple(results, params)
+% 简化的脉冲检测
+pulse_params_array = [];
+pulse_times = [];
+pulse_widths = [];
+pulse_energies = [];
+peak_powers = [];
+P_out = results.P_out_1064;
+t = results.t_range;
+if isempty(P_out) || max(P_out) < 0.1
+return;
+end
+% 设置合理的检测阈值
+threshold = 0.1 * max(P_out);
+threshold = max(threshold, 1.0); % 至少1W
+% 找到超过阈值的区域
+above_threshold = P_out > threshold;
+if ~any(above_threshold)
+return;
+end
+% 检测脉冲边界
+diff_above = diff([0, above_threshold, 0]);
+pulse_starts = find(diff_above == 1);
+pulse_ends = find(diff_above == -1) - 1;
+n_pulses = min(length(pulse_starts), length(pulse_ends));
+for k = 1:n_pulses
+s = pulse_starts(k);
+e = pulse_ends(k);
+if e - s < 3
+continue;
+end
+pulse_idx = s:e;
+pulse_t = t(pulse_idx);
+pulse_p = P_out(pulse_idx);
+[peak_power, idx_peak] = max(pulse_p);
+pulse_energy = trapz(pulse_t, pulse_p);
+% 计算FWHM
+half_max = peak_power / 2;
+above_half = pulse_p >= half_max;
+if sum(above_half) >= 2
+idx_half = find(above_half);
+t_start = pulse_t(idx_half(1));
+t_end = pulse_t(idx_half(end));
+fwhm = t_end - t_start;
+else
+fwhm = pulse_t(end) - pulse_t(1);
+end
+% 存储脉冲参数
+pulse_params.peak_power = peak_power;
+pulse_params.pulse_energy = pulse_energy;
+pulse_params.fwhm = fwhm;
+pulse_params.pulse_time_center = pulse_t(idx_peak);
+pulse_params_array = [pulse_params_array, pulse_params];
+pulse_times = [pulse_times, pulse_t(idx_peak)];
+pulse_widths = [pulse_widths, fwhm];
+pulse_energies = [pulse_energies, pulse_energy];
+peak_powers = [peak_powers, peak_power];
+end
+end
+
+function display_cltcg_results_v1_7(qswitch_results, params)
+fprintf('\n=======================================================\n');
+fprintf('调Q激光器模型v1.7结果 - 修复倍频版\n');
+fprintf('=======================================================\n\n');
+fprintf('系统参数:\n');
+fprintf('泵浦功率: %.1f W @ 808nm\n', params.Pp_fixed);
+fprintf('Nd:YAG: φ%.1fmm × %.0fmm, 掺杂 %.1f%%\n', ...
+params.diameter*1e3, params.L_YAG*1e3, params.doping_concentration*100);
+fprintf('谐振腔: 长度 %.0fmm, 输出镜透过率 %.0f%%\n', ...
+params.L_cav*1e3, params.T_OC*100);
+fprintf('Q开关: %.1f kHz, 关态损耗 %.0f%%\n', ...
+params.q_rep_rate/1000, params.q_closed_loss*100);
+if isfield(qswitch_results, 'pulse_params_array') && ~isempty(qswitch_results.pulse_params_array)
+peak_powers = [qswitch_results.pulse_params_array.peak_power];
+pulse_energies = [qswitch_results.pulse_params_array.pulse_energy];
+pulse_widths = [qswitch_results.pulse_params_array.fwhm];
+fprintf('\n=== 脉冲性能统计 (共%d个脉冲) ===\n', length(peak_powers));
+fprintf('峰值功率: %.0f W\n', mean(peak_powers));
+fprintf('单脉冲能量: %.1f μJ\n', mean(pulse_energies)*1e6);
+fprintf('脉冲宽度(FWHM): %.1f ns\n', mean(pulse_widths)*1e9);
+if isfield(qswitch_results, 'actual_rep_rate') && ~isnan(qswitch_results.actual_rep_rate)
+fprintf('实际重复频率: %.2f kHz\n', qswitch_results.actual_rep_rate/1000);
+end
+% 平均功率计算
+avg_power_1064 = mean(qswitch_results.P_out_1064);
+avg_power_532 = mean(qswitch_results.P_out_532);
+fprintf('\n=== 平均功率与效率 ===\n');
+fprintf('1064nm平均功率: %.2f W\n', avg_power_1064);
+fprintf('532nm平均功率: %.2f W\n', avg_power_532);
+fprintf('光-光效率(1064nm): %.1f%%\n', 100*avg_power_1064/params.Pp_fixed);
+if avg_power_1064 > 0.1
+shg_efficiency = 100*avg_power_532/avg_power_1064;
+fprintf('倍频转换效率: %.1f%%\n', shg_efficiency);
+% 检查倍频效率是否合理
+if shg_efficiency < 0.1
+fprintf('警告: 倍频效率过低，检查倍频参数设置。\n');
+end
+end
+else
+% 无脉冲时的简化输出
+fprintf('\n输出信号统计:\n');
+fprintf('最大输出功率: %.2f W\n', max(qswitch_results.P_out_1064));
+fprintf('平均输出功率: %.2f W\n', mean(qswitch_results.P_out_1064));
+fprintf('最大倍频功率: %.2f W\n', max(qswitch_results.P_out_532));
+fprintf('平均倍频功率: %.2f W\n', mean(qswitch_results.P_out_532));
+% 如果有记录倍频效率，输出平均效率
+if isfield(qswitch_results, 'eta_shg')
+avg_eta_shg = mean(qswitch_results.eta_shg(qswitch_results.eta_shg > 0));
+fprintf('平均倍频效率: %.3f\n', avg_eta_shg);
+end
+end
+end
+
+function create_cltcg_dashboard_v1_7(qswitch_results, params)
+figure('Position', [50, 50, 1400, 900], 'Name', '调Q激光器模型v1.7 - 修复倍频', ...
+'NumberTitle', 'off', 'Color', [1 1 1]);
+t_ms = qswitch_results.t_range * 1e3;
+% 子图1: 输出功率时序
+subplot(2, 3, [1 2 3]);
+plot(t_ms, qswitch_results.P_out_1064, 'b-', 'LineWidth', 1.5, 'DisplayName', '1064 nm');
+hold on;
+if max(qswitch_results.P_out_532) > 0.1
+plot(t_ms, qswitch_results.P_out_532, 'g-', 'LineWidth', 1.5, 'DisplayName', '532 nm');
+end
+plot(t_ms, qswitch_results.q_state * max(qswitch_results.P_out_1064)*0.3, 'r--', ...
+'LineWidth', 1.0, 'DisplayName', 'Q开关(x0.3)');
+xlabel('时间 (ms)', 'FontSize', 12, 'FontWeight', 'bold');
+ylabel('输出功率 (W)', 'FontSize', 12, 'FontWeight', 'bold');
+title('调Q脉冲输出序列', 'FontSize', 13, 'FontWeight', 'bold');
+legend('Location', 'best');
+grid on; box on;
+% 子图2: 反转粒子数
+subplot(2, 3, 4);
+plot(t_ms, qswitch_results.N_inv / 1e24, 'b-', 'LineWidth', 1.5);
+ylabel('反转密度 (10^{24} m^{-3})', 'FontSize', 10);
+xlabel('时间 (ms)', 'FontSize', 10);
+title('反转粒子数演化', 'FontSize', 11);
+grid on; box on;
+% 子图3: 倍频效率
+subplot(2, 3, 5);
+if isfield(qswitch_results, 'eta_shg')
+plot(t_ms, qswitch_results.eta_shg * 100, 'g-', 'LineWidth', 1.5);
+ylabel('倍频效率 (%)', 'FontSize', 10);
+xlabel('时间 (ms)', 'FontSize', 10);
+title('倍频效率演化', 'FontSize', 11);
+grid on; box on;
+else
+text(0.5, 0.5, '倍频效率数据', ...
+'HorizontalAlignment', 'center', 'VerticalAlignment', 'middle', ...
+'FontSize', 12, 'Color', [0.5 0.5 0.5]);
+axis off;
+end
+% 子图4: 脉冲统计
+subplot(2, 3, 6);
+if isfield(qswitch_results, 'peak_powers') && length(qswitch_results.peak_powers) >= 2
+pulse_indices = 1:length(qswitch_results.peak_powers);
+yyaxis left;
+plot(pulse_indices, qswitch_results.peak_powers, 'bo-', ...
+'LineWidth', 1.2, 'MarkerSize', 6, 'MarkerFaceColor', 'b');
+ylabel('峰值功率 (W)', 'FontSize', 10);
+yyaxis right;
+plot(pulse_indices, qswitch_results.pulse_energies * 1e6, 'rs-', ...
+'LineWidth', 1.2, 'MarkerSize', 6, 'MarkerFaceColor', 'r');
+ylabel('脉冲能量 (μJ)', 'FontSize', 10);
+xlabel('脉冲序号', 'FontSize', 10);
+title('脉冲稳定性', 'FontSize', 11);
+grid on; box on;
+else
+text(0.5, 0.5, '脉冲数据', ...
+'HorizontalAlignment', 'center', 'VerticalAlignment', 'middle', ...
+'FontSize', 12, 'Color', [0.5 0.5 0.5]);
+axis off;
+end
+sgtitle(sprintf('调Q Nd:YAG激光器 - %.0fW泵浦 @ %.1fkHz', ...
+params.Pp_fixed, params.q_rep_rate/1000), ...
+'FontSize', 14, 'FontWeight', 'bold');
+end
+
+function eta_overlap = calculate_overlap(w_mode, w_pump)
+eta_overlap = 2 * w_mode * w_pump / (w_mode^2 + w_pump^2);
+eta_overlap = min(max(eta_overlap, 0.5), 1.0);
+end
+
+function [R1, R2, w0, z_R] = derive_symmetric_cavity_from_waist(L_cav, lambda, w_target)
+z_R = pi * w_target^2 / lambda;
+R_sym = L_cav / 2 + 2 * z_R^2 / L_cav;
+R_sym = max(R_sym, 0.6 * L_cav);
+R1 = R_sym;
+R2 = R_sym;
+w0 = w_target;
+end
